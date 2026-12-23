@@ -11,12 +11,14 @@
 # Study context:
 #   The script supports analyses presented in:
 #
-#   "Towards conservation of threatened wild medicinal plants in Nigeria: Distribution and niche modelling"
+#   "Vanishing Remedies: Climate Change Threatens Wild Woody Medicinal
+#    Plants in Nigeria"
 #    Published in: ......
 #    DOI: https://doi.org/10.....
 #
 # Authors:
-#   Abdulwakeel Ajao¹, Dorcas Oluwayemisi Olaniyan², Wyclife Agumba Oluoch³, Yusuf Ola Mukaila¹,⁴
+#   Abdulwakeel Ajao¹, Dorcas Oluwayemisi Olaniyan², Wyclife Agumba Oluoch³,
+#   Yusuf Ola Mukaila⁴, Annah Ntsamaeeng Moteetee¹
 #
 # ¹Department of Botany and Plant Biotechnology, University of Johannesburg,
 #                         P.O. Box 524, Auckland Park, Johannesburg, 2006, South Africa
@@ -26,15 +28,54 @@
 #                             Economics, University of Bonn, Bonn, Germany
 # ⁴Department of Botany, Obafemi Awolowo University, Ile-Ife, 220005, Osun State, Nigeria
 #
+# Structure:
+#   PART A (original analysis, February 2026): data, predictors, model
+#     tuning and selection, current and future projections, richness,
+#     figures. The models, maps and figures in the paper come from Part A.
+#     Its code is unchanged apart from the corrections listed below.
+#   PART B (added during peer review, December 2026): additional model
+#     evaluation and predictor diagnostics requested by the reviewer.
+#     Part B reads the outputs of Part A and does not change them.
+#
+# Revision log:
+#   2026-02-19  Original version (submitted manuscript).
+#   2026-12-23  Peer-review revision:
+#     - Part B added:
+#         B1  Spatially cross-validated metrics of the selected models
+#             (AUC, AUCdiff, OR10, CBI), already computed by ENMeval.
+#         B2  Out-of-fold partial ROC and TSS: the selected settings are
+#             refitted on 4 of the 5 spatial blocks and evaluated on the
+#             withheld block, so no record both fits and tests a model.
+#             (Replaces an earlier calculation on the full model, which
+#             overestimated performance.)
+#         B3  Collinearity among the 29 predictors (VIF; Table S2).
+#         B4  Assembly of Table S1.
+#     - Part A corrections (no effect on results):
+#         * Comments now describe what the code does: model selection uses
+#           the highest mean validation CBI, then the lowest AUCdiff (the
+#           comment said "testing AUC"); the CoordinateCleaner outlier test
+#           uses the package default method.
+#         * Predictors: all 29 layers in vars_selected.tif were used for
+#           every species; no collinearity screening was applied (see B3).
+#         * gadm(path = tempdir) corrected to tempdir().
+#         * library(terra) loaded explicitly (it was attached via geodata).
+#         * Header updated (title, authors).
+#
+# Java: MaxEnt (maxent.jar, v3.4.3) runs through rJava and needs a 64-bit
+#   Java. If rJava cannot find Java, set JAVA_HOME before loading
+#   packages, e.g.
+#   Sys.setenv(JAVA_HOME = "C:/path/to/jdk")   # folder containing bin/java.exe
+#
 # Last modified:
-#   2026-02-19
+#   2026-12-23
 ###############################################################
 
 # Load libraries and specify the versions, including R itself
 # One can install using install.packages("package_name")
 # Or directly from gitHub using devtools::install_github()
 
-# R                         # Version 4.5.1
+# R                         # Version 4.5.1 (Part A); Part B was run with R 4.6.0
+library(terra)              # Loaded explicitly; also attached by geodata
 library(sf)                 # Version 1.0.24
 library(kewr)               # Version 0.6.1
 library(dismo)              # Version 1.3.16
@@ -52,6 +93,10 @@ library(viridis)            # Version 0.6.5
 library(ggspatial)          # Version 1.1.10
 library(rnaturalearth)      # Version 1.2.0
 library(CoordinateCleaner)  # Version 3.0.1
+
+######################################################################
+# PART A — ORIGINAL ANALYSIS (models, projections and figures in the paper)
+######################################################################
 
 # Read the species names
 # This has genus and species columns separated
@@ -163,7 +208,7 @@ sp_clean_list <- lapply(coord_certainty, function(df) {
       "gbif",          # Drop records falling within 1 degree of GBIF headquarters in Copenhagen, Denmark
       "institutions",  # Drop records within 100 m of institutions like national herbaria
       "seas",          # Drop records falling in seas and oceans
-      "outliers",      # Drops records > 1000 km from the rest
+      "outliers",      # Drops geographic outliers (package default method)
       "urban",         # Drops records falling within urban centers
       "zeros"          # Drops points with both longitude and latitude values as zero or equal
     ),
@@ -502,6 +547,8 @@ writeRaster(
 )
 
 vars_selected <- rast("data/vars_selected.tif") # Load all the current selected variables for modeling
+# All 29 layers (15 climatic, 10 soil, 4 topographic) are used for every species;
+# no collinearity screening was applied. Collinearity is described in Part B3.
 
 # Maxent tuning and calibration #
 options(java.parameters = "-Xmx8g")     # Allocate JAVA more memory
@@ -519,7 +566,7 @@ records_points <- records_points[records_points$species %in% counts[counts$Freq 
                                                                       10, ]$Var1, ]
 records_points$species <- droplevels(records_points$species)
 df <- as.data.frame(records_points, geom = "xy")
-nig <- geodata::gadm(country = "Nigeria", level = 0, path = tempdir)
+nig <- geodata::gadm(country = "Nigeria", level = 0, path = tempdir())
 
 for (s in 1:length(levels(records_points$species))) {
   species <- levels(records_points$species)[s]
@@ -635,7 +682,7 @@ for (s in 1:length(levels(records_points$species))) {
     numCores = 12
   )
   
-  # select the four models with highest testing AUC
+  # select the four models with the highest mean validation CBI
   t_results <- maxent_tuning@results
   write.csv(t_results,
             paste0("models/", species, "/model_results.csv"),
@@ -661,9 +708,9 @@ for (s in 1:length(levels(records_points$species))) {
   )
   preds_nig <- crop(vars_selected, nig, mask = TRUE)
   pr_nig <- terra::predict(preds_nig,
-                       maxent_tuning@models[[bestmod]],
-                       type = 'cloglog',
-                       na.rm = T)
+                           maxent_tuning@models[[bestmod]],
+                           type = 'cloglog',
+                           na.rm = T)
   
   writeRaster(pr_nig,
               paste0("models/", species, "/suitability.tif"),
@@ -1977,5 +2024,222 @@ bound_all %>%
 ggsave("figures/Figure_10_winers_losers_2071_2100.png",
        width = 10,
        height = 8)
+
+
+######################################################################
+# PART B — ANALYSES ADDED DURING PEER REVIEW (December 2026)
+#
+# Reads the outputs of Part A (models/, data/) and writes extra tables to
+# tables/. Nothing in Part A is refitted or overwritten.
+######################################################################
+
+library(ecospat)
+dir.create("tables", showWarnings = FALSE)
+
+# Predictors, TDWG polygons and modelled records (as used in Part A)
+vars_selected <- rast("data/vars_selected.tif")
+tdwg <- vect("data/wgsrpd-master/level3/level3.shp")
+
+rev_records <- read.csv("data/filtered_no_cell_duplicates.csv")
+rev_records <- vect(rev_records, geom = c("x", "y"), crs = "EPSG:4326")
+rev_records$species <- as.factor(rev_records$species)
+rev_counts <- table(rev_records$species)
+rev_records <- rev_records[rev_records$species %in% names(rev_counts[rev_counts >= 10]), ]
+rev_records$species <- droplevels(rev_records$species)
+rev_species <- levels(rev_records$species)
+
+# --------------------------------------------------------------------
+# B1. Spatially cross-validated metrics of the selected models
+#     (computed by ENMevaluate on the five spatial blocks in Part A)
+# --------------------------------------------------------------------
+
+enmeval_cols <- c("fc", "rm", "auc.train", "auc.val.avg", "auc.val.sd",
+                  "auc.diff.avg", "or.mtp.avg", "or.10p.avg",
+                  "cbi.train", "cbi.val.avg", "cbi.val.sd")
+
+cv_metrics <- bind_rows(lapply(rev_species, function(sp) {
+  ev <- read.csv(file.path("models", sp, "evaluation_best_model.csv"))
+  bs <- read.csv(file.path("models", sp, "boyce_summary.csv"))
+  data.frame(species = sp, n = bs$n_presence[1], threshold = bs$threshold[1],
+             ev[, intersect(enmeval_cols, names(ev))])
+}))
+
+# --------------------------------------------------------------------
+# B2. Out-of-fold partial ROC and TSS
+#
+# For each species, the selected settings (fc, rm) are refitted five
+# times with maxent.jar, each time withholding one spatial block. The
+# fold set-up repeats Part A exactly (same predictors, TDWG calibration
+# area, seed 248, 250 km hexagonal blocks), so the folds match those
+# used by ENMevaluate. Each fold model is evaluated only on its withheld
+# presences and background points:
+#   - TSS uses a sink-source threshold derived from that fold's training
+#     data (same rule as Part A: lowest suitability with F-ratio >= 1);
+#   - partial ROC (Peterson et al. 2008): 5% allowed omission, 50% of
+#     records resampled, 500 iterations, evaluated at every observed
+#     suitability value.
+# Out-of-fold predictions are pooled across the five folds.
+# --------------------------------------------------------------------
+
+options(java.parameters = "-Xmx8g")
+
+# fc code -> maxent.jar flags, as ENMeval passes them
+fc_args <- function(fc) {
+  c(paste0("linear=", grepl("L", fc)),
+    paste0("quadratic=", grepl("Q", fc)),
+    paste0("hinge=", grepl("H", fc)),
+    paste0("product=", grepl("P", fc)),
+    "threshold=false")
+}
+
+partial_roc <- function(bg_vals, occ_vals, E = 0.05, rand_pct = 0.5,
+                        iterations = 500, seed = 248) {
+  set.seed(seed)
+  Fbg <- ecdf(bg_vals)
+  n_sub <- max(1, round(length(occ_vals) * rand_pct))
+  ratios <- replicate(iterations, {
+    occ <- sample(occ_vals, n_sub, replace = TRUE)
+    thr <- sort(unique(c(-Inf, occ)), decreasing = TRUE)
+    area <- 1 - Fbg(thr - 1e-12); area[thr == -Inf] <- 1
+    sens <- 1 - ecdf(occ)(thr - 1e-12); sens[thr == -Inf] <- 1
+    keep <- sens >= (1 - E)
+    x <- area[keep]; y <- sens[keep]
+    o <- order(x); x <- x[o]; y <- y[o]
+    if (length(x) < 2 || diff(range(x)) == 0) return(1)    # no better than random
+    sum(diff(x) * head(y, -1)) / ((max(x)^2 - min(x)^2) / 2)  # area under the step ROC
+  })
+  c(ratio = mean(ratios), p = mean(ratios <= 1))
+}
+
+boyce_threshold <- function(train_bg, train_pres) {
+  b <- ecospat.boyce(fit = train_bg, obs = train_pres, nclass = 0,
+                     window.w = "default", res = 100, PEplot = FALSE)
+  min(b$HS[b$F.ratio >= 1], na.rm = TRUE)
+}
+
+oof_list <- list()
+
+for (sp in rev_species) {
+  message("Out-of-fold evaluation: ", sp)
+  best <- read.csv(file.path("models", sp, "evaluation_best_model.csv"))
+  
+  occ <- rev_records[rev_records$species == sp, ]
+  codes <- unique(na.omit(terra::extract(tdwg, occ)$LEVEL3_COD))
+  cal_area <- tdwg[tdwg$LEVEL3_COD %in% codes, ]
+  env <- mask(crop(vars_selected, cal_area), cal_area)
+  
+  set.seed(248)
+  bg <- spatSample(env, 10000, method = "random", xy = TRUE,
+                   exhaustive = TRUE, na.rm = TRUE)
+  eP <- terra::extract(env, occ, ID = FALSE)
+  pb <- rbind.data.frame(
+    cbind.data.frame(as.data.frame(occ, geom = "XY")[c("x", "y")], eP, Pres = 1),
+    cbind.data.frame(bg, Pres = 0))
+  pb <- pb[complete.cases(pb), ]
+  
+  folds_cv <- cv_spatial(seed = 248, x = vect(pb, geom = c("x", "y"), crs = "EPSG:4326"),
+                         column = "Pres", r = env[[1]], k = 5, size = 250000,
+                         selection = "random", iteration = 50,
+                         progress = FALSE, plot = FALSE)
+  pb$fold <- folds_cv$folds_ids
+  preds <- names(env)
+  
+  oof <- rep(NA_real_, nrow(pb))
+  oof_bin <- rep(NA, nrow(pb))
+  for (k in 1:5) {
+    train <- pb[pb$fold != k, ]
+    test  <- pb[pb$fold == k, ]
+    if (sum(train$Pres) < 2 || sum(test$Pres) < 1) next
+    m <- maxent(x = train[, preds], p = train$Pres,
+                args = c(fc_args(best$fc), paste0("betamultiplier=", best$rm),
+                         "noaddsamplestobackground", "noremoveDuplicates",
+                         "noautofeature"))
+    oof[pb$fold == k] <- predict(m, test[, preds], args = "outputformat=cloglog")
+    tr <- predict(m, train[, preds], args = "outputformat=cloglog")
+    th_k <- boyce_threshold(tr[train$Pres == 0], tr[train$Pres == 1])
+    oof_bin[pb$fold == k] <- oof[pb$fold == k] >= th_k
+  }
+  
+  ok <- !is.na(oof)
+  sens <- mean(oof_bin[ok & pb$Pres == 1])
+  spec <- mean(!oof_bin[ok & pb$Pres == 0])
+  proc <- partial_roc(oof[ok & pb$Pres == 0], oof[ok & pb$Pres == 1])
+  
+  oof_list[[sp]] <- data.frame(
+    species = sp,
+    sensitivity_oof = round(sens, 2),
+    specificity_oof = round(spec, 2),
+    TSS_oof = round(sens + spec - 1, 2),
+    pROC_oof = round(unname(proc["ratio"]), 2),
+    pROC_p_oof = signif(unname(proc["p"]), 2))
+}
+
+oof_metrics <- bind_rows(oof_list)
+rownames(oof_metrics) <- NULL
+print(oof_metrics)
+cat("Mean out-of-fold TSS:", round(mean(oof_metrics$TSS_oof), 2), "\n")
+cat("Species with pROC > 1 (p < 0.05):",
+    sum(oof_metrics$pROC_oof > 1 & oof_metrics$pROC_p_oof < 0.05), "of",
+    nrow(oof_metrics), "\n")
+
+# --------------------------------------------------------------------
+# B3. Collinearity among the 29 predictors (Table S2)
+#
+# 50,000 random cells from the union of all species' calibration areas.
+# VIF of each predictor given all others = diagonal of the inverse of
+# the correlation matrix. Note: bio07 = bio05 - bio06 exactly, and sand,
+# silt and clay sum to ~100%, so their VIFs are extremely large.
+# --------------------------------------------------------------------
+
+all_codes <- unique(na.omit(terra::extract(tdwg, rev_records)$LEVEL3_COD))
+all_area <- aggregate(tdwg[tdwg$LEVEL3_COD %in% all_codes, ])
+env_all <- mask(crop(vars_selected, all_area), all_area)
+
+set.seed(248)
+smp <- spatSample(env_all, 50000, method = "random", na.rm = TRUE)
+smp <- smp[complete.cases(smp), ]
+
+r_mat <- cor(smp, method = "pearson")
+vif <- diag(solve(r_mat))
+vif_tab <- data.frame(variable = names(vif), VIF = signif(vif, 3))
+
+hi <- which(abs(r_mat) > 0.7 & upper.tri(r_mat), arr.ind = TRUE)
+pairs_r07 <- data.frame(var1 = rownames(r_mat)[hi[, 1]],
+                        var2 = colnames(r_mat)[hi[, 2]],
+                        r = round(r_mat[hi], 2))
+pairs_r07 <- pairs_r07[order(-abs(pairs_r07$r)), ]
+
+write.csv(vif_tab, "tables/Table_S2_predictor_VIF.csv", row.names = FALSE)
+print(vif_tab[order(-vif_tab$VIF), ], row.names = FALSE)
+cat("Predictors with VIF > 10:", sum(vif > 10), "of", length(vif), "\n")
+cat("Predictor pairs with |r| > 0.7:", nrow(pairs_r07), "\n")
+
+# --------------------------------------------------------------------
+# B4. Table S1: all model metrics per species
+# --------------------------------------------------------------------
+
+# Raw GBIF records per species, before cleaning (from Part A download)
+gbif_raw <- readRDS("data/species_occ.rds")
+gbif_n <- bind_rows(lapply(gbif_raw, function(df) {
+  data.frame(species = df$species[!is.na(df$species)][1], GBIF = nrow(df))
+}))
+
+table_s1 <- cv_metrics %>%
+  left_join(gbif_n, by = "species") %>%
+  left_join(oof_metrics, by = "species") %>%
+  transmute(
+    species, GBIF, n, fc, rm,
+    CBI_train = round(cbi.train, 2),
+    CBI_val = sprintf("%.2f±%.2f", cbi.val.avg, cbi.val.sd),
+    AUC_val = sprintf("%.2f±%.2f", auc.val.avg, auc.val.sd),
+    AUCdiff = round(auc.diff.avg, 2),
+    OR10 = round(or.10p.avg, 2),
+    pROC = paste0(sprintf("%.2f", pROC_oof), ifelse(pROC_p_oof < 0.05, "", "*")),
+    TSS = TSS_oof,
+    Threshold = round(threshold, 3)) %>%
+  arrange(species)
+
+write.csv(table_s1, "tables/Table_S1_model_metrics.csv", row.names = FALSE)
+print(table_s1)
 
 #################  END  ####################################
